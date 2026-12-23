@@ -87,7 +87,7 @@ store.close()
 - **Parameterised SQL.** All database queries use `?` placeholders, so user input cannot change the SQL.
 - **Passwords never on the command line.** The CLI uses a hidden prompt, so passwords do not appear in shell history or process lists.
 
-## Limitations (be honest about these)
+## Limitations 
 
 - The rate limiter lives in memory, so it resets when the program restarts. It is per process, not shared across servers.
 - TOTP codes are not tracked after use, so a code could be replayed within its 30-second window (plus the one-step drift allowance).
