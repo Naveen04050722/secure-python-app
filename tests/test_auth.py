@@ -1,14 +1,17 @@
-import logging
+import os
+import tempfile
 import unittest
 
 from app.auth import (
     LOCKOUT_SECONDS,
     MAX_FAILED_ATTEMPTS,
     AuthError,
+    TwoFactorRequired,
     UserStore,
     hash_password,
     verify_password,
 )
+from app.totp import totp
 
 GOOD_PASSWORD = "Correct-Horse-9battery"
 
@@ -47,6 +50,9 @@ class UserStoreTests(unittest.TestCase):
         self.clock = FakeClock()
         self.store = UserStore(clock=self.clock)
         self.store.register("alice", "alice@example.com", GOOD_PASSWORD)
+
+    def tearDown(self):
+        self.store.close()
 
     def test_register_then_login_succeeds(self):
         self.assertTrue(self.store.login("alice", GOOD_PASSWORD))
@@ -102,6 +108,88 @@ class UserStoreTests(unittest.TestCase):
         self.assertIn("security event=login", output)
         self.assertIn("username=alice", output)
         self.assertNotIn("Wrong-Password-1", output)
+
+    def test_rate_limit_blocks_too_many_attempts_from_one_source(self):
+        store = UserStore(clock=self.clock, rate_limit_max=3, rate_limit_window=60)
+        store.register("carol", "carol@example.com", GOOD_PASSWORD)
+        for _ in range(3):
+            with self.assertRaises(AuthError):
+                store.login("carol", "Wrong-Password-1", source="1.2.3.4")
+        with self.assertRaises(AuthError) as ctx:
+            store.login("carol", GOOD_PASSWORD, source="1.2.3.4")
+        self.assertIn("too many attempts", str(ctx.exception))
+        # A different source is not affected
+        self.assertTrue(store.login("carol", GOOD_PASSWORD, source="5.6.7.8"))
+        store.close()
+
+
+class TwoFactorTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.store = UserStore(clock=self.clock)
+        self.store.register("alice", "alice@example.com", GOOD_PASSWORD)
+
+    def tearDown(self):
+        self.store.close()
+
+    def _enable(self):
+        secret = self.store.enable_2fa("alice", GOOD_PASSWORD)
+        self.store.confirm_2fa("alice", totp(secret, self.clock()))
+        return secret
+
+    def test_2fa_is_off_until_confirmed(self):
+        self.store.enable_2fa("alice", GOOD_PASSWORD)
+        self.assertFalse(self.store.has_2fa("alice"))
+        self.assertTrue(self.store.login("alice", GOOD_PASSWORD))
+
+    def test_wrong_password_cannot_start_enrolment(self):
+        with self.assertRaises(AuthError):
+            self.store.enable_2fa("alice", "Wrong-Password-1")
+
+    def test_confirm_rejects_wrong_code(self):
+        self.store.enable_2fa("alice", GOOD_PASSWORD)
+        with self.assertRaises(AuthError):
+            self.store.confirm_2fa("alice", "000000")
+        self.assertFalse(self.store.has_2fa("alice"))
+
+    def test_login_requires_code_once_enabled(self):
+        self._enable()
+        with self.assertRaises(TwoFactorRequired):
+            self.store.login("alice", GOOD_PASSWORD)
+
+    def test_login_with_correct_code_succeeds(self):
+        secret = self._enable()
+        self.assertTrue(
+            self.store.login("alice", GOOD_PASSWORD, totp_code=totp(secret, self.clock()))
+        )
+
+    def test_login_with_wrong_code_fails(self):
+        self._enable()
+        with self.assertRaises(AuthError) as ctx:
+            self.store.login("alice", GOOD_PASSWORD, totp_code="000000")
+        self.assertNotIsInstance(ctx.exception, TwoFactorRequired)
+
+    def test_wrong_codes_count_toward_lockout(self):
+        self._enable()
+        for _ in range(MAX_FAILED_ATTEMPTS):
+            with self.assertRaises(AuthError):
+                self.store.login("alice", GOOD_PASSWORD, totp_code="000000")
+        with self.assertRaises(AuthError) as ctx:
+            self.store.login("alice", GOOD_PASSWORD, totp_code="000000")
+        self.assertIn("locked", str(ctx.exception))
+
+
+class PersistenceTests(unittest.TestCase):
+    def test_account_survives_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "users.db")
+            first = UserStore(db_path=path)
+            first.register("dave", "dave@example.com", GOOD_PASSWORD)
+            first.close()
+
+            second = UserStore(db_path=path)
+            self.assertTrue(second.login("dave", GOOD_PASSWORD))
+            second.close()
 
 
 if __name__ == "__main__":
