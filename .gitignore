@@ -6,3 +6,10 @@ venv/
 .env
 *.log
 *.db
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Wazuh installer
+wazuh-agent_*.deb

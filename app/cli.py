@@ -8,7 +8,7 @@ Examples:
 Passwords are typed with a hidden prompt and are never passed as arguments,
 so they do not appear in shell history or process lists.
 """
-
+import logging
 import argparse
 import getpass
 import sys
@@ -16,6 +16,14 @@ import sys
 from app.auth import AuthError, TwoFactorRequired, UserStore
 from app.totp import provisioning_uri
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    handlers=[
+        logging.FileHandler("secure_app.log"),
+        logging.StreamHandler()
+    ]
+)
 DEFAULT_DB = "secure_app.db"
 
 
@@ -95,3 +103,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
